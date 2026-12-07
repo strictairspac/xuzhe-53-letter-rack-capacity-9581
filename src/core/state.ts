@@ -3,10 +3,11 @@ import { controls } from '../domain/controls'
 import { readState, writeState } from './storage'
 import { evaluate } from '../domain/analysis'
 import { validateFields } from './validation'
+import { claimBag, defaultStartAt, issueLetters, receiveLetter, resetDelivery, seedDeliveryState } from '../domain/delivery'
 import type { Item, Parameters, Role, Snapshot, State } from './types'
 
 export function createWorkspace() {
-  let current: State = readState() ?? { items: structuredClone(seedRecords), runs: [], handoffs: [], role: 'operator' }
+  let current: State = readState() ?? { items: structuredClone(seedRecords), runs: [], handoffs: [], role: 'operator', delivery: seedDeliveryState(defaultStartAt()) }
   const observers = new Set<() => void>()
 
   function commit(next: State) {
@@ -65,6 +66,38 @@ export function createWorkspace() {
       if (current.handoffs.some(handoff => handoff.runId === runId)) return '这份记录已签发。'
       const handoffs = [{ runId, at: new Date().toISOString(), note: note.trim() }, ...current.handoffs]
       return commit({ ...current, handoffs })
+    },
+    issueDelivery(letterIds: string[], note?: string) {
+      if (current.role !== 'reviewer') return '请切换到复核员后签发归袋信。'
+      if (!letterIds.length) return '请选择要签发的归袋信。'
+      const known = new Set(current.delivery.letters.map(letter => letter.id))
+      if (!letterIds.every(id => known.has(id))) return '存在已不在袋中的信件，请刷新后重试。'
+      return commit({ ...current, delivery: issueLetters(current.delivery, letterIds, new Date().toISOString(), note) })
+    },
+    claimDelivery(bagId: string, courier: string) {
+      if (current.role === 'reader') return '访客仅可查看投递排程。'
+      const name = courier.trim()
+      if (!name) return '请填写领袋人姓名。'
+      return commit({ ...current, delivery: claimBag(current.delivery, bagId, name, new Date().toISOString()) })
+    },
+    receiveDelivery(letterId: string, retry = false) {
+      if (current.role === 'reader') return '访客仅可查看投递排程。'
+      const bag = current.delivery.bags.find(item => item.letterIds.includes(letterId))
+      if (bag && !bag.holder) return '该袋尚未被领取，无法上门签收。'
+      const letter = current.delivery.letters.find(item => item.id === letterId)
+      if (!letter) return '信件不存在，请刷新后重试。'
+      if (!letter.issued) return '只派已签发的归袋信，请先由复核员签发。'
+      return commit({ ...current, delivery: receiveLetter(current.delivery, letterId, new Date().toISOString(), retry) })
+    },
+    setDeliveryStart(startAt: string) {
+      if (current.role === 'reader') return '访客仅可查看投递排程。'
+      const time = new Date(startAt)
+      if (Number.isNaN(time.getTime())) return '请填写有效的出发时间。'
+      return commit({ ...current, delivery: { ...current.delivery, startAt: time.toISOString() } })
+    },
+    resetDelivery() {
+      if (current.role === 'reader') return '访客仅可查看投递排程。'
+      return commit({ ...current, delivery: resetDelivery(current.delivery, new Date().toISOString()) })
     },
   }
 }
